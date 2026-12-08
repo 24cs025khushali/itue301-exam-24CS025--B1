@@ -20,10 +20,10 @@ const customerSchema = new mongoose.Schema(
       type: String,
       required: [true, "Password is required"],
       minlength: [6, "Password must be at least 6 characters"],
+      select: false,
     },
     phone: {
       type: String,
-      required: [true, "Phone number is required"],
       trim: true,
       match: [/^[0-9]{10,15}$/, "Phone must be 10 to 15 digits"],
     },

@@ -10,28 +10,29 @@ function notFoundHandler(req, res) {
 
 /**
  * Global error-handling middleware registered last in server.js.
- * Returns structured JSON without exposing stack traces or sensitive fields.
+ * Maps Mongoose ValidationError, duplicate key (11000), CastError, and server errors
+ * into structured JSON without exposing raw stack traces.
  */
 function errorHandler(err, req, res, next) {
-  // Duplicate key error from MongoDB (e.g., duplicate email)
-  if (err.code === 11000) {
-    const duplicateField = Object.keys(err.keyPattern || {})[0] || "field";
-    return res.status(409).json({
-      success: false,
-      message: `Duplicate value for ${duplicateField}. Please use a different one.`,
-    });
-  }
-
-  // Mongoose schema validation error
+  // A. Mongoose ValidationError -> HTTP 400 with list of validation messages
   if (err.name === "ValidationError") {
-    const messages = Object.values(err.errors).map((item) => item.message);
+    const errors = Object.values(err.errors).map((item) => item.message);
     return res.status(400).json({
       success: false,
-      message: messages.join(", "),
+      message: "Validation failed",
+      errors,
     });
   }
 
-  // Invalid MongoDB ObjectId format
+  // B. MongoDB Duplicate Key Error (11000) -> HTTP 409
+  if (err.code === 11000) {
+    return res.status(409).json({
+      success: false,
+      message: "Email or tracking ID already exists",
+    });
+  }
+
+  // C. Mongoose CastError (invalid ObjectId) -> HTTP 400
   if (err.name === "CastError") {
     return res.status(400).json({
       success: false,
@@ -39,11 +40,12 @@ function errorHandler(err, req, res, next) {
     });
   }
 
+  // D. Other errors -> HTTP 500 (or explicit non-500 statusCode)
   const statusCode = err.statusCode || 500;
   const message =
     statusCode === 500
-      ? "Internal server error."
-      : err.message || "Request failed.";
+      ? "Internal server error"
+      : err.message || "Request failed";
 
   return res.status(statusCode).json({
     success: false,

@@ -156,3 +156,154 @@ Status codes used: `400` (validation/bad input), `401` (missing/invalid/expired 
 
 The SwiftParcel API reaches **Level 2 (HTTP Verbs & Status Codes)**.
 It organizes endpoints around resource URIs (`/api/v1/hubs`, `/api/v1/parcels`) and uses proper HTTP methods (`GET`, `POST`, `PATCH`) with semantic status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`), without HATEOAS hypermedia links required for Level 3.
+
+---
+
+## Task 4 – MongoDB + Mongoose Schema Design, Validation and Business Rules
+
+### 1. MongoDB Connection (`MONGO_URI`)
+
+`backend/config/db.js` loads `MONGO_URI` via `dotenv` from `backend/.env` (never committed to Git; `backend/.env.example` holds placeholder values), connects via `mongoose.connect(process.env.MONGO_URI)`, logs a confirmation message on success, and logs/throws structured connection errors on failure.
+
+### 2. Customer Schema (`backend/models/Customer.js`)
+
+| Field | Type & Rules |
+| --- | --- |
+| `name` | `String`, required, trimmed |
+| `email` | `String`, required, unique, lowercase, valid email pattern |
+| `password` | `String`, required, `select: false` (explicitly selected via `.select("+password")` only during login) |
+| `phone` | `String`, optional, 10–15 digits |
+| `role` | `String`, enum `["customer", "agent", "admin"]`, default `"customer"` |
+| `timestamps` | `{ timestamps: true }` (`createdAt`, `updatedAt`) |
+
+### 3. Hub Schema (`backend/models/Hub.js`)
+
+| Field | Type & Rules |
+| --- | --- |
+| `name` | `String`, required |
+| `city` | `String`, required |
+| `pincode` | `String`, required, regex `/^[0-9]{6}$/` (exact 6 digits) |
+| `isOperational` | `Boolean`, default `true` |
+| `timestamps` | `{ timestamps: true }` |
+
+### 4. Parcel Schema (`backend/models/Parcel.js`)
+
+| Field | Type & Rules |
+| --- | --- |
+| `trackingId` | `String`, required, unique |
+| `customerId` | `ObjectId` (`ref: "Customer"`), required |
+| `originHubId` | `ObjectId` (`ref: "Hub"`), required |
+| `destinationCity` | `String`, required |
+| `weightKg` | `Number`, required, min `0.1`, max `30` |
+| `serviceType` | `String`, enum `["standard", "express"]`, default `"standard"` |
+| `charge` | `Number`, min `0` |
+| `status` | `String`, enum `["booked", "in-transit", "out-for-delivery", "delivered", "cancelled"]`, default `"booked"` |
+| `timestamps` | `{ timestamps: true }` |
+
+### 5. Compound Index Explanation
+
+```js
+parcelSchema.index({
+  customerId: 1,
+  createdAt: -1,
+});
+```
+
+This compound index organizes parcel documents by `customerId` ascending and `createdAt` descending, allowing `GET /api/v1/parcels/my` to fetch a customer's newest parcels directly from the index without scanning or sorting the entire `parcels` collection.
+
+### 6. Hub Seed Instructions (`backend/seedHubs.js`)
+
+`backend/seedHubs.js` connects to `MONGO_URI`, upserts 3 Gujarat hubs (`Ahmedabad Central Hub` operational, `Vadodara Hub` operational, `Surat Hub` `isOperational: false`) so repeated runs never create duplicates, logs each result, and closes the MongoDB connection.
+
+Run from `backend/`:
+
+```powershell
+npm run seed
+```
+*(Or `npm.cmd run seed` / `node seedHubs.js` on PowerShell if `.ps1` scripts are restricted.)*
+
+### 7. Parcel Charge Calculation
+
+Calculated strictly on the backend (any client-sent `charge` is ignored):
+- **Standard:** `Math.round(50 + 20 * weightKg)` (e.g., `2 kg standard = ₹90`)
+- **Express:** `Math.round((50 + 20 * weightKg) * 1.5)` (e.g., `2 kg express = ₹135`)
+
+### 8. Tracking ID Generation
+
+Generated on the backend using `SP` + current timestamp (`Date.now()`) + 4 random digits (e.g., `SP17652000001234`), enforced unique in MongoDB.
+
+### 9. Parcel Status Progression
+
+`PATCH /api/v1/parcels/:id/status` (agent only) uses:
+
+```js
+const FLOW = ["booked", "in-transit", "out-for-delivery", "delivered"];
+```
+
+A parcel can advance strictly to `FLOW[currentIndex + 1]`. Skipping a status, moving backwards, or updating a `delivered` or `cancelled` parcel returns HTTP `400`.
+
+### 10. Cancellation Business Rule
+
+`PATCH /api/v1/parcels/:id/cancel` verifies parcel existence (`404`), checks ownership (`parcel.customerId === req.user.id`, else `403`), and allows cancelling **only** when `status === "booked"` (otherwise returns `400`).
+
+### 11. Database Error Handling (`backend/middleware/errorHandler.js`)
+
+- `ValidationError` → HTTP `400` with `{ success: false, message: "Validation failed", errors: [...] }`
+- Duplicate key (`code === 11000`) → HTTP `409` with `{ success: false, message: "Email or tracking ID already exists" }`
+- `CastError` (invalid ObjectId) → HTTP `400` with `{ success: false, message: "Invalid ID format." }`
+- Other unhandled errors → HTTP `500` with `{ success: false, message: "Internal server error" }` (no raw stack traces)
+
+### 12. Example Responses & Practical Report Samples
+
+**Successful Parcel Booking (`POST /api/v1/parcels` – HTTP 201):**
+
+```json
+{
+  "success": true,
+  "parcel": {
+    "_id": "67a9f2c18e12b34c56d78901",
+    "trackingId": "SP17652000001234",
+    "customerId": "67a9f1008e12b34c56d78888",
+    "originHubId": "67a9f0508e12b34c56d78777",
+    "destinationCity": "Pune",
+    "weightKg": 2,
+    "serviceType": "express",
+    "charge": 135,
+    "status": "booked",
+    "createdAt": "2026-12-08T09:00:00.000Z",
+    "updatedAt": "2026-12-08T09:00:00.000Z"
+  }
+}
+```
+
+**Invalid Weight Validation Error (`POST /api/v1/parcels` with `weightKg: 0.05` – HTTP 400):**
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "errors": [
+    "weightKg must be at least 0.1"
+  ]
+}
+```
+
+**Duplicate Key Error (`POST /api/v1/auth/register` with existing email – HTTP 409):**
+
+```json
+{
+  "success": false,
+  "message": "Email or tracking ID already exists"
+}
+```
+
+### 13. Postman / Thunder Client Test Cases
+
+1. Verify MongoDB connects on `npm start` and 3 hubs seed via `npm run seed` (`Surat Hub` has `isOperational: false`).
+2. Test `Customer` validation (missing email/password → `400`), duplicate email (`409`), and verify password hash is stored in MongoDB and excluded from API responses.
+3. Test `Hub` pincode validation (`"12345"` → `400`) and operational check (`Surat Hub` → `400`; nonexistent hub ID → `400`).
+4. Test `Parcel` weight limits (`0.05` → `400` `ValidationError`, `35` → `400` `ValidationError`), invalid `serviceType` (`400`), standard (`2 kg` → `₹90`), express (`2 kg` → `₹135`), client-sent `charge` ignored, and generated `SP...` `trackingId`.
+5. Test cancellation ownership (`403` for non-owner, `200` for owner when `booked`, `400` when `in-transit`/`delivered`).
+6. Test agent status progression (`booked → in-transit` → `200`; skipping or backward move → `400`; delivered/cancelled → `400`).
+7. Test `GET /api/v1/parcels/my` returns newest first (`createdAt: -1`) with `originHubId` populated (`name`, `city`).
+8. Test malformed MongoDB ObjectId (`CastError` → `400`).

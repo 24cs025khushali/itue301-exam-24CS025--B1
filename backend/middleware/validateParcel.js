@@ -40,7 +40,11 @@ function validateParcel(req, res, next) {
     });
   }
 
-  if (serviceType !== "standard" && serviceType !== "express") {
+  if (
+    serviceType !== undefined &&
+    serviceType !== "standard" &&
+    serviceType !== "express"
+  ) {
     return res.status(400).json({
       success: false,
       message: "serviceType must be either 'standard' or 'express'.",

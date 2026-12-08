@@ -13,10 +13,10 @@ router.post("/register", async (req, res, next) => {
   try {
     const { name, email, password, phone } = req.body;
 
-    if (!name || !email || !password || !phone) {
+    if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
-        message: "name, email, password, and phone are required.",
+        message: "name, email, and password are required.",
       });
     }
 
@@ -33,20 +33,25 @@ router.post("/register", async (req, res, next) => {
     if (existingCustomer) {
       return res.status(409).json({
         success: false,
-        message: "An account with this email already exists.",
+        message: "Email or tracking ID already exists",
       });
     }
 
     const hashedPassword = await bcrypt.hash(String(password), 10);
 
     // Always assign role = "customer", ignoring any role sent by client
-    const customer = await Customer.create({
+    const customerData = {
       name: String(name).trim(),
       email: normalizedEmail,
       password: hashedPassword,
-      phone: String(phone).trim(),
       role: "customer",
-    });
+    };
+
+    if (phone !== undefined && String(phone).trim() !== "") {
+      customerData.phone = String(phone).trim();
+    }
+
+    const customer = await Customer.create(customerData);
 
     return res.status(201).json({
       success: true,
@@ -66,7 +71,8 @@ router.post("/register", async (req, res, next) => {
 
 /**
  * POST /api/v1/auth/login
- * Public route. Verifies credentials and issues a 1-hour JWT.
+ * Public route. Explicitly selects password (since select: false is set on schema)
+ * and issues a 1-hour JWT.
  */
 router.post("/login", async (req, res, next) => {
   try {
@@ -80,7 +86,9 @@ router.post("/login", async (req, res, next) => {
     }
 
     const normalizedEmail = String(email).toLowerCase().trim();
-    const customer = await Customer.findOne({ email: normalizedEmail });
+    const customer = await Customer.findOne({ email: normalizedEmail }).select(
+      "+password"
+    );
 
     if (!customer) {
       return res.status(401).json({

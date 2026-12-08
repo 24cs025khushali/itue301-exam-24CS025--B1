@@ -26,19 +26,19 @@ const parcelSchema = new mongoose.Schema(
     weightKg: {
       type: Number,
       required: [true, "Weight is required"],
-      min: [0.01, "Weight must be greater than zero"],
+      min: [0.1, "weightKg must be at least 0.1"],
+      max: [30, "weightKg cannot exceed 30"],
     },
     serviceType: {
       type: String,
-      required: [true, "Service type is required"],
       enum: {
         values: ["standard", "express"],
-        message: "Service type must be standard or express",
+        message: "serviceType must be standard or express",
       },
+      default: "standard",
     },
     charge: {
       type: Number,
-      required: [true, "Charge is required"],
       min: [0, "Charge cannot be negative"],
     },
     status: {
@@ -58,5 +58,11 @@ const parcelSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Compound index to efficiently fetch a customer's newest parcels first
+parcelSchema.index({
+  customerId: 1,
+  createdAt: -1,
+});
 
 module.exports = mongoose.model("Parcel", parcelSchema);

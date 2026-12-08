@@ -1,4 +1,3 @@
-const crypto = require("crypto");
 const express = require("express");
 const mongoose = require("mongoose");
 const Hub = require("../models/Hub");
@@ -9,25 +8,71 @@ const validateParcel = require("../middleware/validateParcel");
 
 const router = express.Router();
 
-// Allowed one-step forward status progression for agents
-const NEXT_PARCEL_STATUS = {
-  booked: "in-transit",
-  "in-transit": "out-for-delivery",
-  "out-for-delivery": "delivered",
-};
+// Exact allowed parcel progression sequence
+const FLOW = ["booked", "in-transit", "out-for-delivery", "delivered"];
 
 /**
- * Generates a unique tracking ID in the format SP-XXXXXX.
+ * Generates a unique tracking ID in the format SP + timestamp + 4 random digits.
  */
 function generateTrackingId() {
-  const randomCode = crypto.randomBytes(3).toString("hex").toUpperCase();
-  return `SP-${randomCode}`;
+  const randomDigits = Math.floor(1000 + Math.random() * 9000);
+  return `SP${Date.now()}${randomDigits}`;
+}
+
+/**
+ * Validates that an agent status update moves strictly one step forward in FLOW.
+ */
+function validateStatusTransition(currentStatus, requestedStatus) {
+  if (currentStatus === "cancelled") {
+    return {
+      valid: false,
+      message: "Cancelled parcels cannot be updated.",
+    };
+  }
+
+  const currentIndex = FLOW.indexOf(currentStatus);
+
+  if (currentIndex === -1 || currentIndex === FLOW.length - 1) {
+    return {
+      valid: false,
+      message: "Delivered parcels cannot move further.",
+    };
+  }
+
+  const nextStatus = FLOW[currentIndex + 1];
+
+  if (requestedStatus !== undefined) {
+    const requestedIndex = FLOW.indexOf(requestedStatus);
+
+    if (requestedIndex === -1) {
+      return {
+        valid: false,
+        message: `Invalid status '${requestedStatus}'.`,
+      };
+    }
+
+    if (requestedIndex <= currentIndex) {
+      return {
+        valid: false,
+        message: "Backward status movement is not allowed.",
+      };
+    }
+
+    if (requestedIndex !== currentIndex + 1) {
+      return {
+        valid: false,
+        message: `Cannot skip status. Next allowed status is '${nextStatus}'.`,
+      };
+    }
+  }
+
+  return { valid: true, nextStatus };
 }
 
 /**
  * POST /api/v1/parcels
- * Customer only. Validates input, checks hub status, computes charge on backend,
- * generates unique trackingId, and creates parcel with status "booked".
+ * Customer only. Validates origin hub exists and is operational,
+ * computes charge on backend (ignoring client charge), generates trackingId, and saves parcel.
  */
 router.post(
   "/",
@@ -49,9 +94,9 @@ router.post(
       const originHub = await Hub.findById(originHubId);
 
       if (!originHub) {
-        return res.status(404).json({
+        return res.status(400).json({
           success: false,
-          message: "Origin hub not found.",
+          message: "Origin hub does not exist.",
         });
       }
 
@@ -62,9 +107,12 @@ router.post(
         });
       }
 
+      const selectedServiceType = serviceType || "standard";
       const parsedWeight = Number(weightKg);
+
+      // Calculate charge strictly on the backend
       let charge = 50 + 20 * parsedWeight;
-      if (serviceType === "express") {
+      if (selectedServiceType === "express") {
         charge = charge * 1.5;
       }
       charge = Math.round(charge);
@@ -77,7 +125,7 @@ router.post(
         originHubId: originHub._id,
         destinationCity: destinationCity.trim(),
         weightKg: parsedWeight,
-        serviceType,
+        serviceType: selectedServiceType,
         charge,
         status: "booked",
       });
@@ -94,13 +142,13 @@ router.post(
 
 /**
  * GET /api/v1/parcels/my
- * Customer only. Returns parcels belonging strictly to req.user.id.
+ * Customer only. Returns parcels belonging to req.user.id sorted newest first,
+ * with originHubId populated (name and city).
  */
 router.get("/my", authGuard, authorize("customer"), async (req, res, next) => {
   try {
     const parcels = await Parcel.find({ customerId: req.user.id })
-      .populate("originHubId", "name city pincode isOperational")
-      .populate("customerId", "name email phone role")
+      .populate("originHubId", "name city")
       .sort({ createdAt: -1 });
 
     return res.status(200).json({
@@ -164,7 +212,7 @@ router.patch("/:id/cancel", authGuard, async (req, res, next) => {
 
 /**
  * PATCH /api/v1/parcels/:id/status
- * Agent only. Advances parcel status strictly one step forward.
+ * Agent only. Advances parcel status strictly one step forward in FLOW.
  */
 router.patch(
   "/:id/status",
@@ -190,24 +238,17 @@ router.patch(
         });
       }
 
-      const nextStatus = NEXT_PARCEL_STATUS[parcel.status];
+      const requestedStatus = req.body ? req.body.status : undefined;
+      const transition = validateStatusTransition(parcel.status, requestedStatus);
 
-      if (!nextStatus) {
+      if (!transition.valid) {
         return res.status(400).json({
           success: false,
-          message: `Parcel status '${parcel.status}' cannot be updated further.`,
+          message: transition.message,
         });
       }
 
-      // If client explicitly specifies a target status, reject skipping or backwards moves
-      if (req.body && req.body.status !== undefined && req.body.status !== nextStatus) {
-        return res.status(400).json({
-          success: false,
-          message: `Invalid status transition from '${parcel.status}' to '${req.body.status}'. Next allowed status is '${nextStatus}'.`,
-        });
-      }
-
-      parcel.status = nextStatus;
+      parcel.status = transition.nextStatus;
       await parcel.save();
 
       return res.status(200).json({
