@@ -13,9 +13,9 @@ function ProtectedRoute({ requiredRole, children }) {
     return <Navigate to="/" replace />;
   }
 
-  // Redirect to /book if user does not have the required role
+  // Redirect to /my-parcels if user does not have the required role
   if (requiredRole && role !== requiredRole) {
-    return <Navigate to="/book" replace />;
+    return <Navigate to="/my-parcels" replace />;
   }
 
   return children ? children : <Outlet />;

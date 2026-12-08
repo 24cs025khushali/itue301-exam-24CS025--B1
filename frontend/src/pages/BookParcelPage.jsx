@@ -1,22 +1,31 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { AuthContext } from "../context/AuthContext";
+
+const API_URL = import.meta.env.VITE_API_URL;
 
 const ORIGIN_HUBS = [
-  "Mumbai Hub",
-  "Delhi Hub",
-  "Bengaluru Hub",
-  "Chennai Hub",
-  "Kolkata Hub",
-  "Hyderabad Hub",
+  { id: "hub-mumbai", name: "Mumbai Hub" },
+  { id: "hub-delhi", name: "Delhi Hub" },
+  { id: "hub-bengaluru", name: "Bengaluru Hub" },
+  { id: "hub-chennai", name: "Chennai Hub" },
+  { id: "hub-kolkata", name: "Kolkata Hub" },
+  { id: "hub-hyderabad", name: "Hyderabad Hub" },
 ];
 
 /**
- * Parcel booking page with a controlled form and live charge estimation.
+ * Parcel booking page with a controlled form, live charge estimation,
+ * and POST /api/v1/parcels API integration.
  */
 function BookParcelPage() {
-  const [originHub, setOriginHub] = useState("");
+  const { token, logout } = useContext(AuthContext);
+  const navigate = useNavigate();
+
+  const [originHubId, setOriginHubId] = useState("");
   const [destinationCity, setDestinationCity] = useState("");
   const [weightKg, setWeightKg] = useState("");
   const [serviceType, setServiceType] = useState("standard");
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [bookingReceipt, setBookingReceipt] = useState(null);
 
@@ -28,12 +37,12 @@ function BookParcelPage() {
       ? Math.round(serviceType === "express" ? baseCharge * 1.5 : baseCharge)
       : 0;
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
     setError("");
     setBookingReceipt(null);
 
-    if (!originHub) {
+    if (!originHubId) {
       setError("Please select an origin hub.");
       return;
     }
@@ -48,21 +57,59 @@ function BookParcelPage() {
       return;
     }
 
-    // Create mock booking confirmation (no API call in Task 1)
-    const mockTrackingId = `SP-${Math.floor(100000 + Math.random() * 900000)}`;
-    setBookingReceipt({
-      trackingId: mockTrackingId,
-      originHub,
-      destinationCity: destinationCity.trim(),
-      weightKg: parsedWeight,
-      serviceType,
-      charge: estimate,
-    });
+    setSubmitting(true);
 
-    setOriginHub("");
-    setDestinationCity("");
-    setWeightKg("");
-    setServiceType("standard");
+    try {
+      const response = await fetch(`${API_URL}/api/v1/parcels`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        // Send only booking details; backend calculates the authoritative charge
+        body: JSON.stringify({
+          originHubId,
+          destinationCity: destinationCity.trim(),
+          weightKg: parsedWeight,
+          serviceType,
+        }),
+      });
+
+      if (response.status === 401) {
+        logout();
+        navigate("/", { replace: true });
+        return;
+      }
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          data.message || data.error || "Unable to book parcel. Please try again."
+        );
+      }
+
+      const createdParcel = data.parcel || data.data || data;
+
+      setBookingReceipt({
+        trackingId: createdParcel.trackingId,
+        destinationCity: createdParcel.destinationCity || destinationCity.trim(),
+        weightKg: createdParcel.weightKg || parsedWeight,
+        serviceType: createdParcel.serviceType || serviceType,
+        charge: createdParcel.charge,
+      });
+
+      setOriginHubId("");
+      setDestinationCity("");
+      setWeightKg("");
+      setServiceType("standard");
+    } catch (err) {
+      setError(
+        err.message || "Unable to connect to the server. Please try again."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -83,10 +130,16 @@ function BookParcelPage() {
           {bookingReceipt && (
             <div className="alert alert-success">
               <strong>Parcel Booked Successfully!</strong> Tracking ID:{" "}
-              <strong>{bookingReceipt.trackingId}</strong> —{" "}
-              {bookingReceipt.originHub} to {bookingReceipt.destinationCity} (
-              {bookingReceipt.weightKg} kg, {bookingReceipt.serviceType}) — Total
-              Charge: <strong>₹{bookingReceipt.charge}</strong>.
+              <strong>{bookingReceipt.trackingId}</strong> — Destination:{" "}
+              {bookingReceipt.destinationCity} ({bookingReceipt.weightKg} kg,{" "}
+              {bookingReceipt.serviceType})
+              {bookingReceipt.charge !== undefined && (
+                <>
+                  {" "}
+                  — Server Charge: <strong>₹{bookingReceipt.charge}</strong>
+                </>
+              )}
+              .
             </div>
           )}
 
@@ -98,13 +151,14 @@ function BookParcelPage() {
               <select
                 id="origin-hub"
                 className="form-control"
-                value={originHub}
-                onChange={(e) => setOriginHub(e.target.value)}
+                value={originHubId}
+                onChange={(e) => setOriginHubId(e.target.value)}
+                disabled={submitting}
               >
                 <option value="">-- Select Origin Hub --</option>
                 {ORIGIN_HUBS.map((hub) => (
-                  <option key={hub} value={hub}>
-                    {hub}
+                  <option key={hub.id} value={hub.id}>
+                    {hub.name}
                   </option>
                 ))}
               </select>
@@ -121,6 +175,7 @@ function BookParcelPage() {
                 placeholder="e.g. Pune"
                 value={destinationCity}
                 onChange={(e) => setDestinationCity(e.target.value)}
+                disabled={submitting}
               />
             </div>
 
@@ -137,6 +192,7 @@ function BookParcelPage() {
                 placeholder="e.g. 2"
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
+                disabled={submitting}
               />
             </div>
 
@@ -154,6 +210,7 @@ function BookParcelPage() {
                     value="standard"
                     checked={serviceType === "standard"}
                     onChange={(e) => setServiceType(e.target.value)}
+                    disabled={submitting}
                   />
                   <span>Standard (1x)</span>
                 </label>
@@ -169,14 +226,19 @@ function BookParcelPage() {
                     value="express"
                     checked={serviceType === "express"}
                     onChange={(e) => setServiceType(e.target.value)}
+                    disabled={submitting}
                   />
                   <span>Express (1.5x)</span>
                 </label>
               </div>
             </div>
 
-            <button type="submit" className="btn btn-primary btn-full">
-              Book Parcel
+            <button
+              type="submit"
+              className="btn btn-primary btn-full"
+              disabled={submitting}
+            >
+              {submitting ? "Booking Parcel..." : "Book Parcel"}
             </button>
           </form>
         </div>
@@ -201,7 +263,9 @@ function BookParcelPage() {
             </div>
             <div className="estimate-row">
               <span>Service Multiplier</span>
-              <span>{serviceType === "express" ? "1.5x (Express)" : "1x (Standard)"}</span>
+              <span>
+                {serviceType === "express" ? "1.5x (Express)" : "1x (Standard)"}
+              </span>
             </div>
             <div className="estimate-row">
               <span>Estimated Total</span>
