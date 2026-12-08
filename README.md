@@ -307,3 +307,62 @@ A parcel can advance strictly to `FLOW[currentIndex + 1]`. Skipping a status, mo
 6. Test agent status progression (`booked → in-transit` → `200`; skipping or backward move → `400`; delivered/cancelled → `400`).
 7. Test `GET /api/v1/parcels/my` returns newest first (`createdAt: -1`) with `originHubId` populated (`name`, `city`).
 8. Test malformed MongoDB ObjectId (`CastError` → `400`).
+
+---
+
+## Task 5 – Caching, Event-Driven Asynchronous Processing and Scaling Analysis
+
+### 1. In-Memory Caching with `node-cache`
+
+- **Installation:** Installed `node-cache` inside `backend/` (`npm install node-cache`).
+- **Shared Cache Configuration (`backend/config/cache.js`):** Creates a single shared `NodeCache` instance with `stdTTL: 60` (60 seconds).
+- **Cache Key & `X-Cache` Header (`GET /api/v1/hubs`):**
+  - Uses cache key `'hubs:all'`.
+  - **Cache `MISS`:** When `'hubs:all'` is not present, the route queries MongoDB (`Hub.find().sort({ name: 1 })`), saves the result into `cache`, sets response header `X-Cache: MISS`, and returns the hubs.
+  - **Cache `HIT`:** When `'hubs:all'` exists (within 60s TTL), the route returns the cached hubs immediately without querying MongoDB and sets response header `X-Cache: HIT`.
+- **Cache Invalidation (`PATCH /api/v1/hubs/:id`):**
+  - Only an authenticated `agent` can toggle a hub's `isOperational` status.
+  - Only after `await hub.save()` succeeds does the route run `cache.del('hubs:all')`, ensuring the next `GET /api/v1/hubs` fetches fresh data (`X-Cache: MISS`) and subsequent requests return `X-Cache: HIT`.
+
+### Task 5 – Cache Performance Measurements
+
+> **Note:** Postman measurements require a live running MongoDB + backend instance (`http://localhost:5000`). Replace the blank placeholders below with the actual response times recorded in Postman (**Response → Time** in `ms`).
+
+**How to collect the 6 measurements in Postman:**
+1. Start MongoDB (`Start-Service MongoDB`) and the backend (`npm start` in `backend/`).
+2. For **Requests 1–3 (`MISS`)**: Clear the cache before each request (restart backend, wait 60 seconds for TTL expiry, or have an agent call `PATCH /api/v1/hubs/:id`), then send `GET http://localhost:5000/api/v1/hubs`, verify header `X-Cache: MISS`, and record Postman's response time.
+3. For **Requests 4–6 (`HIT`)**: Send three consecutive `GET http://localhost:5000/api/v1/hubs` requests immediately while `'hubs:all'` is cached, verify header `X-Cache: HIT`, and record Postman's response time.
+
+| Request | Cache Status | Response Time |
+| --- | --- | --- |
+| Request 1 | MISS | *Pending Postman run (ms)* |
+| Request 2 | MISS | *Pending Postman run (ms)* |
+| Request 3 | MISS | *Pending Postman run (ms)* |
+| Request 4 | HIT | *Pending Postman run (ms)* |
+| Request 5 | HIT | *Pending Postman run (ms)* |
+| Request 6 | HIT | *Pending Postman run (ms)* |
+
+**Average Formulas:**
+- `Average MISS response time = (Request 1 + Request 2 + Request 3) / 3`
+- `Average HIT response time = (Request 4 + Request 5 + Request 6) / 3`
+
+| Cache Type | Average Response Time |
+| --- | --- |
+| MISS | *Pending calculation from actual MISS runs (ms)* |
+| HIT | *Pending calculation from actual HIT runs (ms)* |
+
+*Interpretation template:* Once measured, cached `HIT` responses should be noticeably faster than `MISS` responses because serving from in-process RAM avoids a MongoDB network round-trip and query execution.
+
+### 2. Event-Driven Background Notification (`EventEmitter`)
+
+- **Shared EventEmitter (`backend/events/parcelEvents.js`):** Extends Node's built-in `EventEmitter` (`class ParcelEvents extends EventEmitter {}`) and exports one shared singleton instance.
+- **Background Listener (`backend/listeners/notificationListener.js`):** Registered once at startup in `backend/server.js` (`require('./listeners/notificationListener')`). Listens for `'parcel-booked'` with `{ trackingId, destinationCity, email }`, logs `[NOTIFY] start - <ISO timestamp>`, simulates a 2-second SMS notification with `setTimeout(..., 2000)`, logs `[NOTIFY] done - <ISO timestamp>`, and wraps logic in `try/catch` so listener errors are logged safely and never crash Express.
+- **Non-Blocking Booking (`POST /api/v1/parcels`):** After saving the parcel and fetching the customer's email, emits `parcelEvents.emit('parcel-booked', ...)` and returns HTTP `201` immediately without awaiting the 2-second simulation.
+
+### 3. Asynchronous Processing Evidence
+
+When booking a parcel via `POST /api/v1/parcels`, the backend terminal prints `[NOTIFY] start - <timestamp>`, followed immediately by `requestLogger` (`[POST] [/api/v1/parcels] [201] [<fast response-time> ms]`), and roughly 2 seconds later prints `[NOTIFY] done - <timestamp>`. This proves the HTTP `201` response finishes without waiting for the simulated 2-second notification task.
+
+### Task 5 – Scaling Analysis
+
+Because `node-cache` is local to each Node.js process, running three backend instances behind a load balancer can leave each instance holding different cached hub data after updates, so it should be replaced with **Redis** as a shared distributed cache. Likewise, an in-process `EventEmitter` only communicates within one Node.js process, so background events should instead use a shared message broker such as **RabbitMQ, Kafka, or Redis Streams**. Following **stateless service design**, application instances must not depend on local memory for shared state or coordination so any instance can handle any request consistently.
